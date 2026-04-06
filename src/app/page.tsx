@@ -1,65 +1,395 @@
-import Image from "next/image";
+"use client";
+
+import { useMemo, useRef, useState } from "react";
+
+type CategoryKey = "hobbies" | "travelDestinations" | "idealType" | "bucketList";
+
+type Profile = Record<CategoryKey, string[]>;
+
+type PeerMatch = {
+  id: string;
+  name: string;
+  score: number;
+  matchedKeywords: string[];
+  seenAt: string;
+};
+
+type BLEScanHandle = { stop: () => void };
+
+type BLEDeviceLike = {
+  id: string;
+  name?: string | null;
+};
+
+type BluetoothWithScan = {
+  requestLEScan?: (options: {
+    keepRepeatedDevices?: boolean;
+    acceptAllAdvertisements?: boolean;
+  }) => Promise<BLEScanHandle>;
+  requestDevice: (options: {
+    acceptAllDevices?: boolean;
+    optionalServices?: string[];
+  }) => Promise<unknown>;
+  addEventListener: (type: string, listener: EventListener) => void;
+};
+
+type BluetoothAdvertisingEventLike = Event & {
+  device: BLEDeviceLike;
+  serviceData: Map<string, DataView>;
+};
+
+const STORAGE_KEY = "feeling1-profile-v1";
+const MIN_ALERT_SCORE = 50;
+const BLE_SERVICE_UUID = "12345678-1234-5678-1234-56789abcdef0";
+
+const CATEGORY_META: { key: CategoryKey; label: string; placeholder: string }[] = [
+  { key: "hobbies", label: "취미", placeholder: "예: 등산, 독서, 러닝" },
+  { key: "travelDestinations", label: "가고 싶은 곳", placeholder: "예: 제주도, 삿포로, 바르셀로나" },
+  { key: "idealType", label: "이상형", placeholder: "예: 유머러스함, 배려심, 대화 잘함" },
+  { key: "bucketList", label: "하고 싶은 것", placeholder: "예: 스카이다이빙, 세계일주, 창업" },
+];
+
+const createEmptyProfile = (): Profile => ({
+  hobbies: [],
+  travelDestinations: [],
+  idealType: [],
+  bucketList: [],
+});
+
+const parseKeywordInput = (value: string): string[] => {
+  return value
+    .split(/[,\n]/)
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+    .filter((item, index, arr) => arr.indexOf(item) === index);
+};
+
+const computeMatch = (mine: Profile, theirs: Profile): Omit<PeerMatch, "id" | "name" | "seenAt"> => {
+  const mySet = new Set(Object.values(mine).flat());
+  const theirSet = new Set(Object.values(theirs).flat());
+
+  const intersection = new Set([...mySet].filter((item) => theirSet.has(item)));
+  const union = new Set([...mySet, ...theirSet]);
+
+  const score = union.size === 0 ? 0 : Number(((intersection.size / union.size) * 100).toFixed(1));
+
+  return {
+    score,
+    matchedKeywords: [...intersection],
+  };
+};
+
+const serializeProfileForBroadcast = (profile: Profile): string => JSON.stringify(profile);
+
+const deserializePeerPayload = (payload: string): Profile | null => {
+  try {
+    const parsed = JSON.parse(payload) as Partial<Profile>;
+    const normalized: Profile = createEmptyProfile();
+
+    for (const category of CATEGORY_META) {
+      const list = parsed[category.key];
+      if (!Array.isArray(list)) {
+        return null;
+      }
+      normalized[category.key] = list
+        .map((item) => String(item).trim().toLowerCase())
+        .filter(Boolean)
+        .filter((item, index, arr) => arr.indexOf(item) === index);
+    }
+
+    return normalized;
+  } catch {
+    return null;
+  }
+};
+
+const getBluetooth = (): BluetoothWithScan | null => {
+  if (typeof navigator === "undefined") {
+    return null;
+  }
+  const nav = navigator as Navigator & { bluetooth?: BluetoothWithScan };
+  return nav.bluetooth ?? null;
+};
+
+const loadProfileFromStorage = (): Profile => {
+  if (typeof window === "undefined") {
+    return createEmptyProfile();
+  }
+  const saved = window.localStorage.getItem(STORAGE_KEY);
+  if (!saved) {
+    return createEmptyProfile();
+  }
+  return deserializePeerPayload(saved) ?? createEmptyProfile();
+};
 
 export default function Home() {
+  const [profile, setProfile] = useState<Profile>(() => loadProfileFromStorage());
+  const [draft, setDraft] = useState<Record<CategoryKey, string>>(() => {
+    const initial = loadProfileFromStorage();
+    return {
+      hobbies: initial.hobbies.join(", "),
+      travelDestinations: initial.travelDestinations.join(", "),
+      idealType: initial.idealType.join(", "),
+      bucketList: initial.bucketList.join(", "),
+    };
+  });
+  const [statusMessage, setStatusMessage] = useState(() => {
+    const initial = loadProfileFromStorage();
+    return Object.values(initial).flat().length > 0
+      ? "로컬 스토리지에서 프로필을 불러왔습니다."
+      : "로컬 프로필을 먼저 입력해 주세요.";
+  });
+  const [isScanning, setIsScanning] = useState(false);
+  const [peers, setPeers] = useState<PeerMatch[]>([]);
+  const [manualPeerJson, setManualPeerJson] = useState("");
+  const scanRef = useRef<BLEScanHandle | null>(null);
+
+  const totalKeywordCount = useMemo(() => Object.values(profile).flat().length, [profile]);
+
+  const scanSupported = useMemo(() => {
+    const bluetooth = getBluetooth();
+    return Boolean(bluetooth && "requestLEScan" in bluetooth);
+  }, []);
+
+  const saveProfile = () => {
+    const next: Profile = {
+      hobbies: parseKeywordInput(draft.hobbies),
+      travelDestinations: parseKeywordInput(draft.travelDestinations),
+      idealType: parseKeywordInput(draft.idealType),
+      bucketList: parseKeywordInput(draft.bucketList),
+    };
+    setProfile(next);
+    localStorage.setItem(STORAGE_KEY, serializeProfileForBroadcast(next));
+    setStatusMessage("프로필을 저장했습니다. 이제 스캔을 시작할 수 있습니다.");
+  };
+
+  const requestNotificationPermission = async () => {
+    if (!("Notification" in window)) {
+      setStatusMessage("이 브라우저는 Notification API를 지원하지 않습니다.");
+      return;
+    }
+    const result = await Notification.requestPermission();
+    setStatusMessage(`알림 권한 상태: ${result}`);
+  };
+
+  const upsertPeerMatch = (peerId: string, peerName: string, peerProfile: Profile) => {
+    const match = computeMatch(profile, peerProfile);
+
+    const nextPeer: PeerMatch = {
+      id: peerId,
+      name: peerName || "Unknown device",
+      score: match.score,
+      matchedKeywords: match.matchedKeywords,
+      seenAt: new Date().toLocaleTimeString(),
+    };
+
+    setPeers((prev) => {
+      const withoutCurrent = prev.filter((peer) => peer.id !== peerId);
+      return [nextPeer, ...withoutCurrent].sort((a, b) => b.score - a.score);
+    });
+
+    if (nextPeer.score >= MIN_ALERT_SCORE && Notification.permission === "granted") {
+      new Notification("매칭 후보 발견!", {
+        body: `${nextPeer.name}님과 ${nextPeer.score}% 일치합니다.`,
+      });
+    }
+  };
+
+  const requestBluetoothPermission = async () => {
+    const bluetooth = getBluetooth();
+    if (!bluetooth) {
+      setStatusMessage("이 브라우저는 Web Bluetooth API를 지원하지 않습니다.");
+      return;
+    }
+
+    try {
+      await bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: [BLE_SERVICE_UUID],
+      });
+      setStatusMessage("블루투스 접근 권한이 승인되었습니다.");
+    } catch (error) {
+      setStatusMessage(`블루투스 권한 요청 실패: ${(error as Error).message}`);
+    }
+  };
+
+  const startScan = async () => {
+    if (!scanSupported) {
+      setStatusMessage("이 환경에서는 BLE 스캔(requestLEScan)을 사용할 수 없습니다.");
+      return;
+    }
+    if (totalKeywordCount === 0) {
+      setStatusMessage("먼저 키워드를 저장한 뒤 스캔을 시작해 주세요.");
+      return;
+    }
+
+    try {
+      const bluetooth = getBluetooth();
+      if (!bluetooth) {
+        setStatusMessage("이 브라우저는 Web Bluetooth API를 지원하지 않습니다.");
+        return;
+      }
+      const handleAdvertisement = (event: BluetoothAdvertisingEventLike) => {
+        const serviceData = event.serviceData.get(BLE_SERVICE_UUID);
+        if (!serviceData) return;
+
+        const payload = new TextDecoder().decode(serviceData.buffer);
+        const peerProfile = deserializePeerPayload(payload);
+        if (!peerProfile) return;
+
+        upsertPeerMatch(event.device.id, event.device.name ?? "Nearby device", peerProfile);
+      };
+
+      // `requestLEScan` is experimental, available in Chromium-based browsers only.
+      const scanHandle = await bluetooth.requestLEScan?.({
+        keepRepeatedDevices: true,
+        acceptAllAdvertisements: true,
+      });
+      if (!scanHandle) {
+        setStatusMessage("브라우저에서 requestLEScan을 지원하지 않습니다.");
+        return;
+      }
+      scanRef.current = scanHandle;
+      bluetooth.addEventListener("advertisementreceived", handleAdvertisement as EventListener);
+      setIsScanning(true);
+      setStatusMessage("스캔 중입니다. 주변 광고 데이터에서 프로필을 탐색합니다.");
+    } catch (error) {
+      setStatusMessage(`스캔 시작 실패: ${(error as Error).message}`);
+    }
+  };
+
+  const stopScan = () => {
+    scanRef.current?.stop();
+    scanRef.current = null;
+    setIsScanning(false);
+    setStatusMessage("스캔을 중지했습니다.");
+  };
+
+  const testWithManualPayload = () => {
+    const peer = deserializePeerPayload(manualPeerJson);
+    if (!peer) {
+      setStatusMessage("수동 JSON 포맷이 올바르지 않습니다.");
+      return;
+    }
+
+    upsertPeerMatch(`manual-${Date.now()}`, "Manual Test User", peer);
+    setStatusMessage("수동 데이터로 매칭 테스트를 완료했습니다.");
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <main className="mx-auto flex w-full max-w-md flex-col gap-4 p-4 sm:max-w-lg">
+      <header className="rounded-2xl bg-slate-900 p-4 text-white">
+        <h1 className="text-xl font-bold">Feeling1 P2P 매칭</h1>
+        <p className="mt-1 text-sm text-slate-200">
+          Web Bluetooth + 자카드 유사도로 근처 사용자와 성향 매칭
+        </p>
+      </header>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h2 className="mb-3 text-base font-semibold">내 성향 키워드</h2>
+        <div className="space-y-3">
+          {CATEGORY_META.map((category) => (
+            <label key={category.key} className="block">
+              <span className="mb-1 block text-sm font-medium text-slate-700">{category.label}</span>
+              <textarea
+                rows={2}
+                className="w-full rounded-lg border border-slate-300 p-2 text-sm focus:border-slate-500 focus:outline-none"
+                placeholder={category.placeholder}
+                value={draft[category.key]}
+                onChange={(event) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    [category.key]: event.target.value,
+                  }))
+                }
+              />
+            </label>
+          ))}
+        </div>
+        <button
+          onClick={saveProfile}
+          className="mt-3 w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+        >
+          로컬 저장
+        </button>
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h2 className="mb-2 text-base font-semibold">권한 및 블루투스 제어</h2>
+        <p className="mb-3 text-xs text-slate-500">
+          Web Bluetooth는 HTTPS + Chromium 계열 브라우저에서만 동작합니다.
+        </p>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            onClick={requestBluetoothPermission}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+          >
+            Bluetooth 권한 요청
+          </button>
+          <button
+            onClick={requestNotificationPermission}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+          >
+            알림 권한 요청
+          </button>
+          <button
+            onClick={startScan}
+            disabled={!scanSupported || isScanning}
+            className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
+          >
+            주변 스캔 시작
+          </button>
+          <button
+            onClick={stopScan}
+            disabled={!isScanning}
+            className="rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300"
+          >
+            스캔 중지
+          </button>
+        </div>
+        <p className="mt-3 rounded-lg bg-slate-50 p-2 text-xs text-slate-600">{statusMessage}</p>
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h2 className="mb-2 text-base font-semibold">매칭 결과</h2>
+        {peers.length === 0 ? (
+          <p className="text-sm text-slate-500">아직 감지된 사용자가 없습니다.</p>
+        ) : (
+          <ul className="space-y-2">
+            {peers.map((peer) => (
+              <li key={peer.id} className="rounded-lg border border-slate-200 p-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-semibold text-slate-800">{peer.name}</p>
+                  <span className="rounded-full bg-slate-900 px-2 py-1 text-xs font-bold text-white">
+                    {peer.score}%
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">최근 감지: {peer.seenAt}</p>
+                <p className="mt-2 text-xs text-slate-600">
+                  공통 키워드: {peer.matchedKeywords.length > 0 ? peer.matchedKeywords.join(", ") : "없음"}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-4">
+        <h2 className="mb-2 text-sm font-semibold">수동 매칭 테스트(JSON)</h2>
+        <textarea
+          rows={4}
+          className="w-full rounded-lg border border-slate-300 p-2 text-xs focus:border-slate-500 focus:outline-none"
+          placeholder='{"hobbies":["독서"],"travelDestinations":["제주도"],"idealType":["배려심"],"bucketList":["창업"]}'
+          value={manualPeerJson}
+          onChange={(event) => setManualPeerJson(event.target.value)}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+        <button
+          onClick={testWithManualPayload}
+          className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50"
+        >
+          수동 데이터로 매칭 계산
+        </button>
+      </section>
+    </main>
   );
 }

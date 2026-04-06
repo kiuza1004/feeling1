@@ -1,36 +1,51 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Feeling1 - Web Bluetooth P2P Matching
 
-## Getting Started
+주변 사용자와 BLE 광고 데이터를 기반으로 성향 키워드를 교환하고, 자카드 유사도(Jaccard Similarity)로 매칭률을 계산하는 모바일 우선 웹 앱입니다.
 
-First, run the development server:
+## 핵심 기능
+
+- 4개 카테고리 키워드 입력: 취미, 가고 싶은 곳, 이상형, 하고 싶은 것
+- 로컬 스토리지 저장/복원
+- Web Bluetooth 권한 요청 + 실험적 BLE 스캔(`requestLEScan`)
+- 자카드 유사도 기반 0~100% 매칭률 계산
+- 임계치(기본 50%) 이상 감지 시 브라우저 알림(Notification API)
+- 모바일 우선 Tailwind UI
+
+## 실행 방법
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+브라우저에서 `http://localhost:3000` 접속 후 테스트하세요.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Web Bluetooth 주의사항
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- **HTTPS 필수**: 로컬은 `http://localhost` 예외 허용, 배포는 HTTPS 환경 필요
+- **브라우저 제약**: Chromium 계열(Chrome/Edge) 중심 지원
+- **스캔 API 상태**: `requestLEScan`은 실험적 기능으로 기기/브라우저별 지원 차이가 큼
+- **광고(Advertising)**: 웹 페이지 자체가 BLE Peripheral 광고를 송출하는 기능은 제한적이므로, 실제 데이터 광고는 네이티브/하드웨어 송신기 연동을 권장
 
-## Learn More
+## Vercel 배포
 
-To learn more about Next.js, take a look at the following resources:
+이 저장소에는 `vercel.json`이 포함되어 있으며, `Permissions-Policy` 헤더로 bluetooth 권한 정책을 선언합니다.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+npm run build
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+빌드 성공 후 Vercel에 연결해 배포하세요. Vercel은 기본적으로 HTTPS를 제공합니다.
 
-## Deploy on Vercel
+## GitHub 연동 초기 설정
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+아직 로컬 git 저장소가 없다면 아래 순서로 초기화하세요.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+git init
+git add .
+git commit -m "Initial commit: Feeling1 Web Bluetooth matching app"
+git branch -M main
+git remote add origin https://github.com/kiuza1004/feeling1.git
+git push -u origin main
+```
