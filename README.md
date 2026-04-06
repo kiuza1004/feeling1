@@ -8,6 +8,7 @@
 - 로컬 스토리지 저장/복원
 - Web Bluetooth 권한 요청 + 실험적 BLE 스캔(`requestLEScan`)
 - 자카드 유사도 기반 0~100% 매칭률 계산
+- 가중치 자카드 V2(카테고리별 중요도 슬라이더)
 - 임계치(기본 50%) 이상 감지 시 브라우저 알림(Notification API)
 - 모바일 우선 Tailwind UI
 
@@ -36,6 +37,14 @@ npm run build
 ```
 
 빌드 성공 후 Vercel에 연결해 배포하세요. Vercel은 기본적으로 HTTPS를 제공합니다.
+
+- 상세 운영 가이드: `docs/vercel-deploy-checklist.md`
+
+## BLE 송신 연동 포맷
+
+실제 송신기(네이티브/하드웨어) 연동 시 아래 스펙을 따르세요.
+
+- `docs/ble-payload-spec.md`
 
 ## GitHub 연동 초기 설정
 

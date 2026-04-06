@@ -5,6 +5,8 @@ import { useMemo, useRef, useState } from "react";
 type CategoryKey = "hobbies" | "travelDestinations" | "idealType" | "bucketList";
 
 type Profile = Record<CategoryKey, string[]>;
+type CategoryWeights = Record<CategoryKey, number>;
+type MatchMode = "jaccard" | "weighted-jaccard";
 
 type PeerMatch = {
   id: string;
@@ -56,6 +58,13 @@ const createEmptyProfile = (): Profile => ({
   bucketList: [],
 });
 
+const DEFAULT_WEIGHTS: CategoryWeights = {
+  hobbies: 1,
+  travelDestinations: 1,
+  idealType: 1,
+  bucketList: 1,
+};
+
 const parseKeywordInput = (value: string): string[] => {
   return value
     .split(/[,\n]/)
@@ -76,6 +85,34 @@ const computeMatch = (mine: Profile, theirs: Profile): Omit<PeerMatch, "id" | "n
   return {
     score,
     matchedKeywords: [...intersection],
+  };
+};
+
+const computeWeightedMatch = (
+  mine: Profile,
+  theirs: Profile,
+  weights: CategoryWeights,
+): Omit<PeerMatch, "id" | "name" | "seenAt"> => {
+  let weightedScoreSum = 0;
+  let totalWeight = 0;
+
+  for (const category of CATEGORY_META) {
+    const key = category.key;
+    const mySet = new Set(mine[key]);
+    const theirSet = new Set(theirs[key]);
+    const intersection = new Set([...mySet].filter((item) => theirSet.has(item)));
+    const union = new Set([...mySet, ...theirSet]);
+    const categoryScore = union.size === 0 ? 0 : intersection.size / union.size;
+    weightedScoreSum += categoryScore * weights[key];
+    totalWeight += weights[key];
+  }
+
+  const normalizedScore = totalWeight === 0 ? 0 : (weightedScoreSum / totalWeight) * 100;
+  const base = computeMatch(mine, theirs);
+
+  return {
+    score: Number(normalizedScore.toFixed(1)),
+    matchedKeywords: base.matchedKeywords,
   };
 };
 
@@ -142,6 +179,8 @@ export default function Home() {
   const [isScanning, setIsScanning] = useState(false);
   const [peers, setPeers] = useState<PeerMatch[]>([]);
   const [manualPeerJson, setManualPeerJson] = useState("");
+  const [matchMode, setMatchMode] = useState<MatchMode>("jaccard");
+  const [weights, setWeights] = useState<CategoryWeights>(DEFAULT_WEIGHTS);
   const scanRef = useRef<BLEScanHandle | null>(null);
 
   const totalKeywordCount = useMemo(() => Object.values(profile).flat().length, [profile]);
@@ -173,7 +212,10 @@ export default function Home() {
   };
 
   const upsertPeerMatch = (peerId: string, peerName: string, peerProfile: Profile) => {
-    const match = computeMatch(profile, peerProfile);
+    const match =
+      matchMode === "weighted-jaccard"
+        ? computeWeightedMatch(profile, peerProfile, weights)
+        : computeMatch(profile, peerProfile);
 
     const nextPeer: PeerMatch = {
       id: peerId,
@@ -352,6 +394,9 @@ export default function Home() {
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <h2 className="mb-2 text-base font-semibold">매칭 결과</h2>
+        <p className="mb-2 text-xs text-slate-500">
+          현재 모드: {matchMode === "jaccard" ? "기본 자카드" : "가중치 자카드 V2"}
+        </p>
         {peers.length === 0 ? (
           <p className="text-sm text-slate-500">아직 감지된 사용자가 없습니다.</p>
         ) : (
@@ -372,6 +417,46 @@ export default function Home() {
             ))}
           </ul>
         )}
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h2 className="mb-2 text-base font-semibold">매칭 설정</h2>
+        <label className="mb-3 block text-sm">
+          <span className="mb-1 block font-medium text-slate-700">알고리즘</span>
+          <select
+            className="w-full rounded-lg border border-slate-300 p-2 text-sm"
+            value={matchMode}
+            onChange={(event) => setMatchMode(event.target.value as MatchMode)}
+          >
+            <option value="jaccard">기본 자카드</option>
+            <option value="weighted-jaccard">가중치 자카드 V2</option>
+          </select>
+        </label>
+
+        <div className="space-y-2">
+          {CATEGORY_META.map((category) => (
+            <label key={category.key} className="block">
+              <div className="mb-1 flex items-center justify-between text-xs text-slate-600">
+                <span>{category.label}</span>
+                <span>가중치: {weights[category.key].toFixed(1)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={3}
+                step={0.5}
+                value={weights[category.key]}
+                onChange={(event) =>
+                  setWeights((prev) => ({
+                    ...prev,
+                    [category.key]: Number(event.target.value),
+                  }))
+                }
+                className="w-full"
+              />
+            </label>
+          ))}
+        </div>
       </section>
 
       <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-4">
