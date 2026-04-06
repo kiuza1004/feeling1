@@ -148,6 +148,22 @@ const getBluetooth = (): BluetoothWithScan | null => {
   return nav.bluetooth ?? null;
 };
 
+const getBluetoothUnavailableReason = (): string => {
+  if (typeof window === "undefined") {
+    return "브라우저 환경이 아닙니다.";
+  }
+  if (!window.isSecureContext) {
+    return "Web Bluetooth는 HTTPS(또는 localhost)에서만 동작합니다.";
+  }
+  const ua = window.navigator.userAgent.toLowerCase();
+  const chromiumLike =
+    ua.includes("chrome") || ua.includes("edg") || ua.includes("brave") || ua.includes("chromium");
+  if (!chromiumLike) {
+    return "Chrome/Edge 등 Chromium 계열 브라우저에서 실행해 주세요.";
+  }
+  return "현재 브라우저/웹뷰에서 Web Bluetooth API가 비활성화되어 있습니다. 시스템 브라우저에서 열어주세요.";
+};
+
 const loadProfileFromStorage = (): Profile => {
   if (typeof window === "undefined") {
     return createEmptyProfile();
@@ -240,7 +256,7 @@ export default function Home() {
   const requestBluetoothPermission = async () => {
     const bluetooth = getBluetooth();
     if (!bluetooth) {
-      setStatusMessage("이 브라우저는 Web Bluetooth API를 지원하지 않습니다.");
+      setStatusMessage(`Bluetooth 사용 불가: ${getBluetoothUnavailableReason()}`);
       return;
     }
 
@@ -251,7 +267,12 @@ export default function Home() {
       });
       setStatusMessage("블루투스 접근 권한이 승인되었습니다.");
     } catch (error) {
-      setStatusMessage(`블루투스 권한 요청 실패: ${(error as Error).message}`);
+      const message = (error as Error).message;
+      if (message.toLowerCase().includes("user cancelled") || message.toLowerCase().includes("chooser")) {
+        setStatusMessage("블루투스 기기 선택이 취소되었습니다. 다시 시도해 주세요.");
+        return;
+      }
+      setStatusMessage(`블루투스 권한 요청 실패: ${message}`);
     }
   };
 
